@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         SteamCompletionist Capsule Image Fixer
 // @namespace    https://github.com/primapresto/steamcompletionist-capsule-fixer
-// @version      1.1.0
-// @description  Tries hashless capsule URL first, falls back to Steam appdetails API on 404/error with caching
+// @version      1.2.0
+// @description  Tries hashless capsule URL first, falls back to Steam appdetails API on 404/error with caching, and adds a game title filter
 // @author       primapresto
 // @homepageURL  https://github.com/primapresto/steamcompletionist-capsule-fixer
 // @supportURL   https://github.com/primapresto/steamcompletionist-capsule-fixer/issues
@@ -26,6 +26,8 @@
     const queue = [];
     const queuedSet = new Set();
     let isProcessingQueue = false;
+    let activeFilterTerm = '';
+    let scanTimer = null;
 
     // ~1.6s between API calls helps stay under Steam store API rate limits
     const API_DELAY_MS = 1600;
@@ -68,7 +70,6 @@
                 timeout: 10000,
                 onload: (res) => {
                     if (res.status === 429) {
-                        // Rate limited: put back at front and back off longer
                         resolve({ rateLimited: true });
                         return;
                     }
@@ -133,7 +134,6 @@
                     saveCache();
                     setImgSrc(img, hashlessFastly);
                 } else {
-                    // 404 or other failure: fall back to Steam appdetails API
                     enqueueApiLookup(appId);
                 }
             },
@@ -148,16 +148,13 @@
         if (!appId) return;
         img.dataset.scHandled = '1';
 
-        // 1. Instant hit from local cache
         if (Object.prototype.hasOwnProperty.call(cache, appId)) {
             if (cache[appId]) setImgSrc(img, cache[appId]);
             return;
         }
 
-        // 2. If already loaded with non-zero dimensions, keep it
         if (img.complete && img.naturalWidth > 0) return;
 
-        // 3. Otherwise wait for load/error or probe hashless URL
         const onFail = () => {
             if (img.dataset.scFixed === '1') return;
             checkOldUrlStatus(appId, img);
@@ -165,14 +162,50 @@
 
         img.addEventListener('error', onFail, { once: true });
 
-        // If still broken after initial load check, verify hashless URL first
         if (img.complete && img.naturalWidth === 0) {
             onFail();
         }
     }
 
+    function applyGameFilter(term = activeFilterTerm) {
+        activeFilterTerm = term.trim().toLowerCase();
+        document.querySelectorAll('.list_box, .game_box').forEach((box) => {
+            const img = box.querySelector('img.game_image[alt]');
+            if (!img) return;
+            const alt = (img.getAttribute('alt') || '').toLowerCase();
+            box.style.display = !activeFilterTerm || alt.includes(activeFilterTerm) ? '' : 'none';
+        });
+    }
+
+    function addGameFilterInput() {
+        if (document.getElementById('sc-game-filter')) return;
+        const container = document.querySelector('.header .logged') || document.querySelector('.header .body');
+        if (!container) return;
+
+        const input = document.createElement('input');
+        input.id = 'sc-game-filter';
+        input.type = 'text';
+        input.placeholder = 'Filter game titles...';
+        input.style.marginLeft = '8px';
+
+        input.addEventListener('input', () => {
+            applyGameFilter(input.value);
+        });
+
+        container.appendChild(input);
+    }
+
     function scanPage() {
+        addGameFilterInput();
         document.querySelectorAll('img.game_image[data-gameid]').forEach(handleImage);
+        if (activeFilterTerm) {
+            applyGameFilter(activeFilterTerm);
+        }
+    }
+
+    function scheduleScan() {
+        if (scanTimer) clearTimeout(scanTimer);
+        scanTimer = setTimeout(scanPage, 120);
     }
 
     if (document.readyState === 'loading') {
@@ -181,6 +214,6 @@
         scanPage();
     }
 
-    const observer = new MutationObserver(() => scanPage());
+    const observer = new MutationObserver(() => scheduleScan());
     observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
 })();
